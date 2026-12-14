@@ -92,9 +92,10 @@ type Config struct {
 	BrainAPIURL     string              `json:"brainApiUrl"`
 	SpeakCommand    []string            `json:"speakCommand"`
 	// Add reference setting
-	AiModel string        `json:"aiModel"`
-	RAG     RagConfig     `json:"rag"`
-	Skills  []SkillConfig `json:"skills,omitempty"`
+	AiModel   string        `json:"aiModel"`
+	RAG       RagConfig     `json:"rag"`
+	ToolsFile string        `json:"toolsFile,omitempty"`
+	Skills    []SkillConfig `json:"skills,omitempty"`
 }
 
 func Load(path string) (*Config, error) {

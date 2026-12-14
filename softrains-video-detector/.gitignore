@@ -1,0 +1,9 @@
+bin/
+config.json
+cameras.json
+credentials.json
+detections/
+images/
+snapshots/
+discover
+imagescanner

@@ -97,18 +97,6 @@
     "rag": {
         "indexPath": "/home/bigjim/rag_index"
     },
-    "skills": [
-        {
-            "name": "desk_light_on",
-            "description": "Turns on the desk or workspace light when the user asks for light at the desk or office.",
-            "url": "http://localhost:8080/api/device/desk_light/on?token={token}",
-            "tokenEnv": "SOFTRAINS_SKILL_TOKEN"
-        },
-        {
-            "name": "desk_light_off",
-            "description": "Turns off the desk or workspace light when the user asks to shut off the desk or office light.",
-            "url": "http://localhost:8080/api/device/desk_light/off?token={token}",
-            "tokenEnv": "SOFTRAINS_SKILL_TOKEN"
-        }
-    ]
+    "brainAPIUrl": "https://softrains-brains.local:31443",
+    "toolsFile": "tools.json"
 }

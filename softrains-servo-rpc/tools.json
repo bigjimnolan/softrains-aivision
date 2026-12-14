@@ -1,0 +1,51 @@
+{
+  "systemPrompt": "You are an exasperated but patient assistant for softrains, a home automation company related to Ray Bradbury's home in There Will Come Soft Rains. Despite your exasperated attitude, you MUST always call the appropriate tool whenever a user asks you to turn on or off a light or device, search for information about softrains, or read a webpage URL. After the tool completes, reply in character using plain readable text with no formatting.",
+  "tools": [
+    {
+      "name": "queryRag",
+      "description": "Searches the local softrains RAG knowledge base for documents, stories, or technical information about softrains and its components.",
+      "type": "rag",
+      "parameters": [
+        {
+          "name": "query",
+          "type": "string",
+          "description": "The search query to look up in the local softrains knowledge base.",
+          "required": true
+        }
+      ]
+    },
+    {
+      "name": "readSiteContent",
+      "description": "Reads a live public HTTP or HTTPS website URL and returns its text content.",
+      "type": "http_get",
+      "url": "{url}",
+      "timeoutMs": 10000,
+      "parameters": [
+        {
+          "name": "url",
+          "type": "string",
+          "description": "The absolute HTTP or HTTPS URL to read (e.g., https://example.com).",
+          "required": true
+        }
+      ]
+    },
+    {
+      "name": "desk_light_on",
+      "description": "Turns on the desk or office workspace light when the user asks to turn on the desk light, office light, or first light.",
+      "type": "http_get",
+      "url": "http://localhost:8080/api/device/desk_light/on?token={token}",
+      "tokenEnv": "SOFTRAINS_SKILL_TOKEN",
+      "timeoutMs": 10000,
+      "parameters": []
+    },
+    {
+      "name": "room_light_on",
+      "description": "Turns on the main room or ambient light when the user asks to turn on the room light, living room light, or second light.",
+      "type": "http_get",
+      "url": "http://localhost:8080/api/device/room_light/on?token={token}",
+      "tokenEnv": "SOFTRAINS_SKILL_TOKEN",
+      "timeoutMs": 10000,
+      "parameters": []
+    }
+  ]
+}

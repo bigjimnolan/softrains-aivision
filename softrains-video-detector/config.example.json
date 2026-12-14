@@ -1,0 +1,32 @@
+{
+  "poll_interval_ms": 1000,
+  "capture_timeout_ms": 8000,
+  "discovery_cidr": "192.168.68.0/24",
+  "cameras_file": "cameras.json",
+  "credentials_file": "credentials.json",
+  "save_detections_dir": "detections",
+  "motion": {
+    "enabled": true,
+    "sample_width": 64,
+    "sample_height": 36,
+    "pixel_diff_threshold": 20,
+    "changed_percent_threshold": 1.5,
+    "send_first_frame": true
+  },
+  "ai": {
+    "rpcEndpoint": "192.168.68.103:9443",
+    "serverName": "softrainsvision-analytics.local",
+    "caCert": "../softrains-detector/certs/softrainsvision-analytics.local.cert.pem",
+    "timeoutMs": 10000,
+    "inputWidth": 300,
+    "inputHeight": 300,
+    "confidenceThreshold": 0.6,
+    "minBoxWidth": 10,
+    "minBoxHeight": 20,
+    "minBoxArea": 200,
+    "maxAreaRatio": 0.67,
+    "maxWidthRatio": 0.9,
+    "maxHeightRatio": 0.95,
+    "usePose": true
+  }
+}

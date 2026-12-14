@@ -24,6 +24,8 @@ type SpeechRecognizer struct {
 	board         gpio.Board
 	brains        *brains.SoftrainsBrains
 	talker        *Aawaz
+	model         *vosk.VoskModel
+	recognizer    *vosk.VoskRecognizer
 	greenPin      int
 	bluePin       int
 	redPin        int
@@ -50,6 +52,22 @@ func NewSpeechRecognizer(board gpio.Board, cfg *config.Config, logger *logrus.Lo
 	if err != nil {
 		return nil, err
 	}
+
+	// Suppress the native Vosk/Kaldi internal C++ stdout log spam completely
+	vosk.SetLogLevel(-1)
+
+	sampleRate := 16000.0
+	logger.Infof("Loading Vosk speech model from %s (blocking startup until ready)...", cfg.SpeechModelPath)
+	model, err := vosk.NewModel(cfg.SpeechModelPath)
+	if err != nil {
+		return nil, err
+	}
+	recognizer, err := vosk.NewRecognizer(model, sampleRate)
+	if err != nil {
+		model.Free()
+		return nil, err
+	}
+	logger.Infof("Vosk speech model loaded successfully from %s", cfg.SpeechModelPath)
 
 	greenPin := 98
 	bluePin := 97
@@ -84,6 +102,8 @@ func NewSpeechRecognizer(board gpio.Board, cfg *config.Config, logger *logrus.Lo
 		board:      board,
 		brains:     brains,
 		talker:     talker,
+		model:      model,
+		recognizer: recognizer,
 		greenPin:   greenPin,
 		bluePin:    bluePin,
 		redPin:     redPin,
@@ -93,6 +113,21 @@ func NewSpeechRecognizer(board gpio.Board, cfg *config.Config, logger *logrus.Lo
 
 	talker.SetHooks(sr.pauseMicForSpeech, sr.resumeMicAfterSpeech)
 	return sr, nil
+}
+
+// Close releases the underlying Vosk recognizer and model resources.
+func (sr *SpeechRecognizer) Close() {
+	if sr == nil {
+		return
+	}
+	if sr.recognizer != nil {
+		sr.recognizer.Free()
+		sr.recognizer = nil
+	}
+	if sr.model != nil {
+		sr.model.Free()
+		sr.model = nil
+	}
 }
 
 // Talker returns the shared Aawaz speech engine that coordinates with the microphone stream.
@@ -225,18 +260,21 @@ func (sr *SpeechRecognizer) openMicStream(sampleRate float64, inputBuffer []int1
 
 func (sr *SpeechRecognizer) listenToMicrophoneWithWakeWord(outputChan chan<- string) error {
 	sampleRate := 16000.0
-	sr.logger.Infof("Loading Vosk speech model from %s...", sr.modelPath)
-	model, err := vosk.NewModel(sr.modelPath)
-	if err != nil {
-		return err
-	}
-	defer model.Free()
+	recognizer := sr.recognizer
+	if recognizer == nil {
+		sr.logger.Infof("Loading Vosk speech model from %s...", sr.modelPath)
+		model, err := vosk.NewModel(sr.modelPath)
+		if err != nil {
+			return err
+		}
+		defer model.Free()
 
-	recognizer, err := vosk.NewRecognizer(model, sampleRate)
-	if err != nil {
-		return err
+		recognizer, err = vosk.NewRecognizer(model, sampleRate)
+		if err != nil {
+			return err
+		}
+		defer recognizer.Free()
 	}
-	defer recognizer.Free()
 
 	inputBuffer := make([]int16, 4096)
 
@@ -264,56 +302,84 @@ func (sr *SpeechRecognizer) listenToMicrophoneWithWakeWord(outputChan chan<- str
 	isAwake := false
 	silenceThreshold := 1500 * time.Millisecond
 
-	// Optimization: Allocate byte buffer once outside the hot loop to reduce GC pressure
-	byteBuffer := make([]byte, len(inputBuffer)*2)
+	// Buffered PCM channel decouples real-time ALSA capture from Vosk decoding
+	// so AcceptWaveform CPU spikes never cause PortAudio input buffer overruns.
+	pcmChan := make(chan []byte, 32)
+	stopReader := make(chan struct{})
+	defer close(stopReader)
 
-	for {
-		if sr.paused.Load() {
-			time.Sleep(50 * time.Millisecond)
-			continue
-		}
+	go func() {
+		for {
+			select {
+			case <-stopReader:
+				return
+			default:
+			}
 
-		sr.streamMu.Lock()
-		if sr.paused.Load() {
-			sr.streamMu.Unlock()
-			time.Sleep(50 * time.Millisecond)
-			continue
-		}
-		if sr.stream == nil {
-			s, openErr := sr.openMicStream(sampleRate, inputBuffer)
-			if openErr != nil {
-				sr.streamMu.Unlock()
-				sr.logger.Warnf("Waiting to reopen microphone stream: %v", openErr)
-				time.Sleep(250 * time.Millisecond)
+			if sr.paused.Load() {
+				time.Sleep(50 * time.Millisecond)
 				continue
 			}
-			sr.stream = s
-			sr.logger.Debug("Microphone capture stream active")
-		}
-		err := sr.stream.Read()
-		if err != nil && !errors.Is(err, portaudio.InputOverflowed) {
-			_ = sr.stream.Stop()
-			_ = sr.stream.Close()
-			sr.stream = nil
-			sr.streamMu.Unlock()
-			sr.logger.Debugf("Microphone stream read interrupted (%v), reopening stream...", err)
-			time.Sleep(100 * time.Millisecond)
-			continue
-		}
-		sr.streamMu.Unlock()
 
+			sr.streamMu.Lock()
+			if sr.paused.Load() {
+				sr.streamMu.Unlock()
+				time.Sleep(50 * time.Millisecond)
+				continue
+			}
+			if sr.stream == nil {
+				s, openErr := sr.openMicStream(sampleRate, inputBuffer)
+				if openErr != nil {
+					sr.streamMu.Unlock()
+					sr.logger.Warnf("Waiting to reopen microphone stream: %v", openErr)
+					time.Sleep(250 * time.Millisecond)
+					continue
+				}
+				sr.stream = s
+				sr.logger.Debug("Microphone capture stream active")
+			}
+			err := sr.stream.Read()
+			if err != nil && !errors.Is(err, portaudio.InputOverflowed) {
+				_ = sr.stream.Stop()
+				_ = sr.stream.Close()
+				sr.stream = nil
+				sr.streamMu.Unlock()
+				sr.logger.Debugf("Microphone stream read interrupted (%v), reopening stream...", err)
+				time.Sleep(100 * time.Millisecond)
+				continue
+			}
+
+			chunk := make([]byte, len(inputBuffer)*2)
+			for i, val := range inputBuffer {
+				chunk[i*2] = byte(val & 0xff)
+				chunk[i*2+1] = byte(val >> 8)
+			}
+			sr.streamMu.Unlock()
+
+			select {
+			case pcmChan <- chunk:
+			default:
+				// Drop oldest frame only if decoder is >8s behind
+				select {
+				case <-pcmChan:
+				default:
+				}
+				pcmChan <- chunk
+			}
+		}
+	}()
+
+	for byteBuffer := range pcmChan {
 		if sr.resetState.CompareAndSwap(true, false) {
+			for len(pcmChan) > 0 {
+				<-pcmChan
+			}
 			recognizer.Reset()
 			lastLoggedPartial = ""
 			if !isAwake {
 				textAccumulator = ""
 			}
-		}
-
-		// Map hardware buffer data explicitly to raw byte slice
-		for i, val := range inputBuffer {
-			byteBuffer[i*2] = byte(val & 0xff)
-			byteBuffer[i*2+1] = byte(val >> 8)
+			continue
 		}
 
 		state := recognizer.AcceptWaveform(byteBuffer)
@@ -329,6 +395,7 @@ func (sr *SpeechRecognizer) listenToMicrophoneWithWakeWord(outputChan chan<- str
 			}
 
 			if res.Text != "" {
+				sr.logger.Debugf("[DEBUG] Finalized words: \"%s\"\n", res.Text)
 				cleanedText := strings.TrimSpace(strings.ToLower(res.Text))
 
 				if !isAwake {
@@ -382,6 +449,7 @@ func (sr *SpeechRecognizer) listenToMicrophoneWithWakeWord(outputChan chan<- str
 			sr.logger.Debug("[STATE] 🔴 Silence limit reached. Session locked. Awaiting wake word...")
 		}
 	}
+	return nil
 }
 
 func (sr *SpeechRecognizer) sendTextToBrains(text string) (string, error) {

@@ -2,63 +2,26 @@ package softrainsvision
 
 import (
 	"context"
-	"crypto/tls"
-	"crypto/x509"
-	"encoding/json"
 	"fmt"
 	"image"
-	"net"
-	"os"
-	"softrains-detector/pkg/softrainsrpc"
 	"softrains-detector/pkg/startup"
 	"time"
+
+	aiclient "softrains-detector-ai-client"
 
 	"github.com/sirupsen/logrus"
 	"golang.org/x/image/draw"
 )
 
-type rpcKeypoint struct {
-	X          float32 `json:"x"`
-	Y          float32 `json:"y"`
-	Confidence float32 `json:"confidence"`
-}
-
-type rpcPose map[string]rpcKeypoint
-
-type rpcResponse struct {
-	Detections []struct {
-		ClassID    int      `json:"class_id"`
-		Confidence float32  `json:"confidence"`
-		X          float32  `json:"x"`
-		Y          float32  `json:"y"`
-		Width      float32  `json:"width"`
-		Height     float32  `json:"height"`
-		Pose       *rpcPose `json:"pose"`
-	} `json:"detections"`
-	Count         int    `json:"count"`
-	PoseEnabled   bool   `json:"pose_enabled"`
-	PoseRequested bool   `json:"pose_requested"`
-	Error         string `json:"error"`
-}
-
 type RPCDetector struct {
-	address             string
-	serverName          string
-	confidenceThreshold float32
-	nmsThreshold        float32
-	maxAreaRatio        float32
-	maxWidthRatio       float32
-	maxHeightRatio      float32
-	minBoxWidth         int
-	minBoxHeight        int
-	minBoxArea          int
-	colorAnalysis       startup.ColorAnalysisConfig
-	requestTimeout      time.Duration
-	logger              *logrus.Logger
-	tlsConfig           *tls.Config
-	cameraType          startup.CameraType
-	trackPose           bool
-	poseClient          *softrainsrpc.PoseClient
+	address        string
+	serverName     string
+	colorAnalysis  startup.ColorAnalysisConfig
+	requestTimeout time.Duration
+	logger         *logrus.Logger
+	cameraType     startup.CameraType
+	trackPose      bool
+	aiClient       *aiclient.Client
 }
 
 func DetectionViewport(frameWidth, frameHeight int, cameraType startup.CameraType) image.Rectangle {
@@ -81,67 +44,42 @@ func NewHumanDetectorRPC(
 	aiConfig startup.AIConfig,
 	logger *logrus.Logger,
 ) (*RPCDetector, error) {
-	if aiConfig.RPCEndpoint == "" {
-		return nil, fmt.Errorf("rpc endpoint address is required")
+	requestTimeout := 10 * time.Second
+
+	client, err := aiclient.NewClient(aiclient.Config{
+		Endpoint:            aiConfig.RPCEndpoint,
+		ServerName:          aiConfig.ServerName,
+		CACert:              aiConfig.CACert,
+		Timeout:             requestTimeout,
+		InputWidth:          aiConfig.InputWidth,
+		InputHeight:         aiConfig.InputHeight,
+		IncludePose:         aiConfig.DetectionFilters.UsePose,
+		ConfidenceThreshold: aiConfig.ConfidenceThreshold,
+		MinBoxWidth:         aiConfig.DetectionFilters.MinBoxWidth,
+		MinBoxHeight:        aiConfig.DetectionFilters.MinBoxHeight,
+		MinBoxArea:          aiConfig.DetectionFilters.MinBoxArea,
+		MaxAreaRatio:        aiConfig.DetectionFilters.MaxAreaRatio,
+		MaxWidthRatio:       aiConfig.DetectionFilters.MaxWidthRatio,
+		MaxHeightRatio:      aiConfig.DetectionFilters.MaxHeightRatio,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("initialize shared ai client: %w", err)
 	}
 
-	if aiConfig.ServerName == "" {
-		return nil, fmt.Errorf("server name is required for TLS connection")
-	}
-
-	rootCAs, err := x509.SystemCertPool()
-	if err != nil || rootCAs == nil {
-		rootCAs = x509.NewCertPool()
-	}
-
-	if aiConfig.CACert != "" {
-		pemBytes, readErr := os.ReadFile(aiConfig.CACert)
-		if readErr != nil {
-			return nil, fmt.Errorf("failed to read CA certificate %s: %w", aiConfig.CACert, readErr)
-		}
-		if ok := rootCAs.AppendCertsFromPEM(pemBytes); !ok {
-			return nil, fmt.Errorf("failed to parse CA certificate %s", aiConfig.CACert)
-		}
-	}
-
-	tlsConfig := &tls.Config{
-		MinVersion: tls.VersionTLS13,
-		MaxVersion: tls.VersionTLS13,
-		ServerName: aiConfig.ServerName,
-		RootCAs:    rootCAs,
+	pingCtx, cancel := context.WithTimeout(context.Background(), requestTimeout)
+	defer cancel()
+	if err := client.Ping(pingCtx); err != nil {
+		return nil, err
 	}
 
 	detector := &RPCDetector{
-		address:             aiConfig.RPCEndpoint,
-		serverName:          aiConfig.ServerName,
-		confidenceThreshold: aiConfig.ConfidenceThreshold,
-		nmsThreshold:        aiConfig.NMSThreshold,
-		minBoxWidth:         aiConfig.DetectionFilters.MinBoxWidth,
-		minBoxHeight:        aiConfig.DetectionFilters.MinBoxHeight,
-		minBoxArea:          aiConfig.DetectionFilters.MinBoxArea,
-		maxAreaRatio:        aiConfig.DetectionFilters.MaxAreaRatio,
-		maxWidthRatio:       aiConfig.DetectionFilters.MaxWidthRatio,
-		maxHeightRatio:      aiConfig.DetectionFilters.MaxHeightRatio,
-		colorAnalysis:       aiConfig.ColorAnalysis,
-		requestTimeout:      10 * time.Second,
-		logger:              logger,
-		tlsConfig:           tlsConfig,
-		trackPose:           aiConfig.DetectionFilters.UsePose,
-	}
-
-	poseClient, err := softrainsrpc.NewPoseClient(
-		aiConfig.RPCEndpoint,
-		aiConfig.ServerName,
-		aiConfig.CACert,
-		detector.requestTimeout,
-	)
-	if err != nil {
-		return nil, fmt.Errorf("initialize shared pose rpc client: %w", err)
-	}
-	detector.poseClient = poseClient
-
-	if err := detector.verifyConnection(); err != nil {
-		return nil, err
+		address:        aiConfig.RPCEndpoint,
+		serverName:     aiConfig.ServerName,
+		colorAnalysis:  aiConfig.ColorAnalysis,
+		requestTimeout: requestTimeout,
+		logger:         logger,
+		trackPose:      aiConfig.DetectionFilters.UsePose,
+		aiClient:       client,
 	}
 
 	logger.WithFields(logrus.Fields{
@@ -152,113 +90,37 @@ func NewHumanDetectorRPC(
 	return detector, nil
 }
 
-func (hd *RPCDetector) verifyConnection() error {
-	conn, err := hd.dial()
-	if err != nil {
-		return fmt.Errorf("cannot connect to rpc detector at %s: %w", hd.address, err)
-	}
-	return conn.Close()
-}
-
-func (hd *RPCDetector) dial() (*tls.Conn, error) {
-	dialer := &net.Dialer{Timeout: hd.requestTimeout}
-	conn, err := tls.DialWithDialer(dialer, "tcp", hd.address, hd.tlsConfig)
-	if err != nil {
-		return nil, err
-	}
-	deadline := time.Now().Add(hd.requestTimeout)
-	if err := conn.SetDeadline(deadline); err != nil {
-		conn.Close()
-		return nil, err
-	}
-	return conn, nil
-}
-
 func (hd *RPCDetector) DetectHumans(frame image.Image) ([]Detection, error) {
-	frameWidth := frame.Bounds().Dx()
-	frameHeight := frame.Bounds().Dy()
+	ctx, cancel := context.WithTimeout(context.Background(), hd.requestTimeout)
+	defer cancel()
 
-	resized := image.NewRGBA(image.Rect(0, 0, 300, 300))
-	draw.NearestNeighbor.Scale(resized, resized.Bounds(), frame, frame.Bounds(), draw.Over, nil)
-
-	rgbBytes := rawRGBFromImage(resized)
-	response, err := hd.sendDetectionRequest(300, 300, rgbBytes)
+	sharedDets, _, err := hd.aiClient.DetectImage(ctx, frame, "")
 	if err != nil {
 		return nil, fmt.Errorf("rpc detector request failed: %w", err)
 	}
 
-	if response.Error != "" {
-		return []Detection{}, fmt.Errorf("rpc detector returned error: %s", response.Error)
-	}
-
-	return hd.parseDetections(response, frameWidth, frameHeight), nil
-}
-
-func (hd *RPCDetector) sendDetectionRequest(width, height int, rgbBytes []byte) (*rpcResponse, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), hd.requestTimeout)
-	defer cancel()
-
-	env, err := hd.poseClient.DetectRGB24(ctx, width, height, rgbBytes, hd.trackPose, "")
-	if err != nil {
-		return nil, err
-	}
-	if !env.Success {
-		return nil, fmt.Errorf("rpc detector returned error: %s", env.Error)
-	}
-	if len(env.Result) == 0 {
-		return nil, fmt.Errorf("rpc detector returned empty result")
-	}
-
-	var response rpcResponse
-	if err := json.Unmarshal(env.Result, &response); err != nil {
-		return nil, fmt.Errorf("failed to parse rpc response: %w", err)
-	}
-
-	return &response, nil
-}
-
-func (hd *RPCDetector) parseDetections(response *rpcResponse, frameWidth, frameHeight int) []Detection {
-	var detections []Detection
-	criteria := HumanDetectionCriteria{
-		ConfidenceThreshold: hd.confidenceThreshold,
-		MinBoxWidth:         hd.minBoxWidth,
-		MinBoxHeight:        hd.minBoxHeight,
-		MinBoxArea:          hd.minBoxArea,
-		MaxAreaRatio:        hd.maxAreaRatio,
-		MaxWidthRatio:       hd.maxWidthRatio,
-		MaxHeightRatio:      hd.maxHeightRatio,
-	}
-
-	for _, det := range response.Detections {
-		detection, ok := BuildHumanDetection(
-			det.Confidence,
-			det.X,
-			det.Y,
-			det.Width,
-			det.Height,
-			frameWidth,
-			frameHeight,
-			criteria,
-		)
-		if !ok {
-			continue
+	detections := make([]Detection, 0, len(sharedDets))
+	for _, sd := range sharedDets {
+		det := Detection{
+			BoundingBox: sd.BoundingBox,
+			Confidence:  sd.Confidence,
+			Center:      sd.Center,
 		}
-
-		if det.Pose != nil {
-			pose := make(map[string]Keypoint, len(*det.Pose))
-			for name, kp := range *det.Pose {
+		if len(sd.Pose) > 0 {
+			pose := make(map[string]Keypoint, len(sd.Pose))
+			for name, kp := range sd.Pose {
 				pose[name] = Keypoint{
 					X:          kp.X,
 					Y:          kp.Y,
 					Confidence: kp.Confidence,
 				}
 			}
-			AttachPoseToDetection(&detection, pose)
+			AttachPoseToDetection(&det, pose)
 		}
-		detections = append(detections, detection)
+		detections = append(detections, det)
 	}
 
-	return detections
+	return detections, nil
 }
 
 func (hd *RPCDetector) Close() error {
@@ -322,27 +184,4 @@ func (hd *RPCDetector) ProcessFrame(imageFrame image.Image) (Detection, image.Po
 	hd.logger.Debug("Pose tracking disabled, using bounding box center")
 	center := image.Pt(target.BoundingBox.Min.X+target.BoundingBox.Dx()/2, target.BoundingBox.Min.Y+target.BoundingBox.Dy()/2)
 	return target, center, "bbox-center", nil
-}
-
-// rawRGBFromImage converts an image.Image to raw RGB bytes (24-bit RGB)
-func rawRGBFromImage(img image.Image) []byte {
-	bounds := img.Bounds()
-	width := bounds.Max.X - bounds.Min.X
-	height := bounds.Max.Y - bounds.Min.Y
-
-	rgb := make([]byte, width*height*3)
-	idx := 0
-
-	for y := bounds.Min.Y; y < bounds.Max.Y; y++ {
-		for x := bounds.Min.X; x < bounds.Max.X; x++ {
-			r, g, b, _ := img.At(x, y).RGBA()
-			// RGBA returns 16-bit values, convert to 8-bit
-			rgb[idx] = byte(r >> 8)
-			rgb[idx+1] = byte(g >> 8)
-			rgb[idx+2] = byte(b >> 8)
-			idx += 3
-		}
-	}
-
-	return rgb
 }

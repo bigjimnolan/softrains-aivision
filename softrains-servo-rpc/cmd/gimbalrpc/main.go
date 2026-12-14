@@ -12,6 +12,7 @@ import (
 	"softrains-servo-rpc/internal/speech"
 	"strings"
 	"syscall"
+	"time"
 
 	"softrains-servo-rpc/internal/rag"
 
@@ -58,23 +59,39 @@ func main() {
 	}
 	defer board.Close()
 
-	// Start controller with the selected board and configuration.
-	ctrl, err := controller.New(cfg, board, logger)
-	if err != nil {
-		logger.Fatalf("failed to initialize controller: %v", err)
-	}
-
-	// Initialize the speech recognition service first so the RPC server and voice activation share the same speech pathway.
+	// 1. Load the Vosk speech model synchronously FIRST while servos and external RPC are idle
+	//    to prevent simultaneous CPU + motor + USB camera power spikes during startup.
 	speechRecognizer, err := speech.NewSpeechRecognizer(board, cfg, logger, ragEngine)
 	var sharedTalker *speech.Aawaz
 	if err != nil {
 		logger.Errorf("failed to initialize speech recognition: %v", err)
 		sharedTalker = speech.NewAawaz(logger, cfg.SpeakCommand)
 	} else {
+		defer speechRecognizer.Close()
 		sharedTalker = speechRecognizer.Talker()
 	}
 
-	// Start the RPC server to listen for incoming gimbal control requests.
+	// Brief settle pause after heavy speech model allocation before moving servos.
+	time.Sleep(500 * time.Millisecond)
+
+	// 2. Start controller (runs startup LED test and servo sweep while CPU is idle).
+	ctrl, err := controller.New(cfg, board, logger)
+	if err != nil {
+		logger.Fatalf("failed to initialize controller: %v", err)
+	}
+
+	// 3. Start the speech recognition microphone loop.
+	if speechRecognizer != nil {
+		go func() {
+			err := speechRecognizer.StartSpeechRecognition()
+			if err != nil {
+				logger.Errorf("failed to start speech recognition: %v", err)
+			}
+		}()
+	}
+
+	// 4. Open and start the RPC server LAST so external RPC requests are blocked
+	//    until the speech model is loaded and hardware initialization has completed.
 	srv, err := rpcserver.New(cfg, ctrl, logger, ragEngine, sharedTalker)
 	if err != nil {
 		logger.Fatalf("failed to initialize rpc server: %v", err)
@@ -85,16 +102,6 @@ func main() {
 		}
 	}()
 	logger.Infof("gimbal rpc listening on %s", cfg.ListenAddress)
-
-	// start the speech recognition service in a separate goroutine
-	if speechRecognizer != nil {
-		go func() {
-			err := speechRecognizer.StartSpeechRecognition()
-			if err != nil {
-				logger.Errorf("failed to start speech recognition: %v", err)
-			}
-		}()
-	}
 
 	// Wait for termination signal to gracefully shutdown the server.
 	sigCh := make(chan os.Signal, 1)

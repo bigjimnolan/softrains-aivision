@@ -1,0 +1,22 @@
+[Unit]
+Description=Softrains Servo, Sensor & Voice RPC Server
+After=network-online.target sound.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=root
+WorkingDirectory=/home/bigjim/softrains-aivision/softrains-servo-rpc
+Environment="LD_LIBRARY_PATH=/home/bigjim/stt_workspace/vosk-libs"
+Environment="HOME=/home/bigjim"
+EnvironmentFile=-/etc/default/softrains-servo-rpc
+ExecStart=/home/bigjim/softrains-aivision/softrains-servo-rpc/bin/gimbalrpc-arm64 -config /home/bigjim/softrains-aivision/softrains-servo-rpc/config.json
+KillSignal=SIGINT
+TimeoutStopSec=10
+Restart=on-failure
+RestartSec=5
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target
