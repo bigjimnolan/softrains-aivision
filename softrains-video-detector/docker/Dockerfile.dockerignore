@@ -1,0 +1,17 @@
+# BuildKit automatically applies <Dockerfile>.dockerignore to the parent build context.
+# Ignore everything by default so .git/, detections/, images/, and bin/ are never sent.
+*
+
+!softrains-detector-ai-client/
+!softrains-detector-ai-client/**
+
+!softrains-video-detector/go.mod
+!softrains-video-detector/go.sum
+!softrains-video-detector/config.example.json
+!softrains-video-detector/credentials.example.json
+!softrains-video-detector/cmd/
+!softrains-video-detector/cmd/**
+!softrains-video-detector/internal/
+!softrains-video-detector/internal/**
+
+!softrains-detector/certs/root-ca.crt

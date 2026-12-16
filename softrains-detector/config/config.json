@@ -35,7 +35,7 @@
       "description": "RTSP feed with the same gimbal/control endpoint",
       "source": "rtsp",
       "camera": {
-        "url": "rtsp://192.168.68.67:8554/cam",
+        "url": "rtsp://192.168.68.75:8554/cam",
         "fov": 90,
         "width": 1280,
         "height": 720,
@@ -47,8 +47,8 @@
       },
       "cameraType": "standard",
       "control": {
-        "url": "https://192.168.68.67:9444",
-        "rpcEndpoint": "192.168.68.67:9444",
+        "url": "https://192.168.68.75:9444",
+        "rpcEndpoint": "192.168.68.75:9444",
         "serverName": "softrainsvisions-servos-rpc3.local",
         "caCert":"certs/softrainsvision-servos-rpc2.local.crt",
         "protocol": "query-param",
