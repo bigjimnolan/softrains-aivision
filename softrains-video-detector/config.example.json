@@ -2,9 +2,13 @@
   "poll_interval_ms": 1000,
   "capture_timeout_ms": 8000,
   "discovery_cidr": "192.168.68.0/24",
+  "rediscovery_interval_minutes": 10,
   "cameras_file": "cameras.json",
   "credentials_file": "credentials.json",
   "save_detections_dir": "detections",
+  "require_valid_pose": true,
+  "min_pose_confidence": 0.5,
+  "min_pose_keypoints": 1,
   "motion": {
     "enabled": true,
     "sample_width": 64,
@@ -12,6 +16,32 @@
     "pixel_diff_threshold": 20,
     "changed_percent_threshold": 1.5,
     "send_first_frame": true
+  },
+  "viewer": {
+    "enabled": false,
+    "window_title": "SoftRains Detection Viewer",
+    "width": 1920,
+    "height": 1080,
+    "refresh_ms": 100,
+    "detection_hold_minutes": 60
+  },
+  "stream": {
+    "enabled": false,
+    "port": 8090,
+    "path": "/stream",
+    "fps": 2,
+    "jpeg_quality": 85
+  },
+  "mqtt": {
+    "enabled": true,
+    "broker": "https://cam2hub.local:1884",
+    "serverName": "cam2hub.local",
+    "topic": "softrains/detections",
+    "client_id": "softrains-imagescanner",
+    "qos": 1,
+    "retain": false,
+    "keep_alive_sec": 30,
+    "timeout_ms": 5000
   },
   "ai": {
     "rpcEndpoint": "192.168.68.103:9443",
